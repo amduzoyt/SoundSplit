@@ -1127,6 +1127,10 @@ namespace AudioRouter
         private const uint MOD_ALT = 0x1;
         private const uint MOD_CONTROL = 0x2;
         private const uint MOD_SHIFT = 0x4;
+        private const int WM_SYSCOMMAND = 0x0112;
+        private const int SC_MINIMIZE = 0xF020;
+        // пользовательское сообщение «показать окно» для активации уже запущенной копии
+        private static readonly uint WM_SHOWWINDOW_MSG = RegisterWindowMessage("AudioRouter.ShowWindow");
 
         private Panel _listPanel;
         private Button _swapButton;
@@ -1527,6 +1531,21 @@ namespace AudioRouter
 
         protected override void WndProc(ref Message m)
         {
+            // сворачивание = уход в трей: перехватываем команду ДО минимизации,
+            // тогда окно просто исчезает с панели задач, не появляясь свёрнутым
+            if (m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt32() & 0xFFF0) == SC_MINIMIZE)
+            {
+                Hide();
+                return;
+            }
+            // вторая копия программы просит показать окно первой
+            if (m.Msg == WM_SHOWWINDOW_MSG)
+            {
+                if (!Visible) Show();
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                Activate();
+                return;
+            }
             if (m.Msg == WM_HOTKEY)
             {
                 int id = m.WParam.ToInt32();
@@ -1581,6 +1600,18 @@ namespace AudioRouter
 
         [DllImport("user32.dll")]
         private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll")]
+        private static extern uint RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        // показать окно уже запущенной копии (вызывается вторым процессом)
+        internal static void BroadcastShow()
+        {
+            try { PostMessage((IntPtr)0xFFFF, WM_SHOWWINDOW_MSG, IntPtr.Zero, IntPtr.Zero); } catch { }
+        }
     }
 
     // ================= Контекст приложения (трей) =================
@@ -1789,6 +1820,8 @@ namespace AudioRouter
             catch { return "?"; }
         }
 
+        private static System.Threading.Mutex _singleInstance;
+
         [STAThread]
         private static void Main()
         {
@@ -1798,6 +1831,16 @@ namespace AudioRouter
                     "AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+
+            // один экземпляр: если программа уже запущена — показать её окно и закрыть вторую копию
+            bool createdNew;
+            _singleInstance = new System.Threading.Mutex(true, "Local\\AudioRouter.SingleInstance", out createdNew);
+            if (!createdNew)
+            {
+                MainForm.BroadcastShow();
+                return;
+            }
+
             Log.Write("[start] policy available; osreport=" + Environment.OSVersion.Version.Build + " realbuild=" + GetRealBuild());
 
             Application.EnableVisualStyles();
