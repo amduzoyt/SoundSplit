@@ -395,21 +395,107 @@ namespace AudioRouter
 
         // Иконка приложения: единая для exe, окна и трея — берётся из встроенного ресурса app.ico.
     private static Icon _appIcon;
-    public static Icon AppIcon()
+    private static Icon _appIconLight;
+
+    private static Icon LoadIconFromResource(string resourceName)
     {
-        if (_appIcon != null) return _appIcon;
         try
         {
-            System.IO.Stream s = typeof(AppIcons).Assembly.GetManifestResourceStream("app.ico");
+            System.IO.Stream s = typeof(AppIcons).Assembly.GetManifestResourceStream(resourceName);
             if (s != null)
             {
-                _appIcon = new Icon(s);
+                Icon icon = new Icon(s);
                 s.Close();
-                return _appIcon;
+                return icon;
             }
         }
         catch { }
-        return null; // вызывающий рисует запасную
+        return null;
+    }
+
+    public static Icon AppIcon()
+    {
+        if (_appIcon != null) return _appIcon;
+        _appIcon = LoadIconFromResource("app.ico");
+        return _appIcon; // null — вызывающий рисует запасную
+    }
+
+    // Светлая версия иконки (для светлой темы); если ресурса нет — общая иконка.
+    public static Icon LightIcon()
+    {
+        if (_appIconLight != null) return _appIconLight;
+        _appIconLight = LoadIconFromResource("app_light.ico");
+        if (_appIconLight == null) _appIconLight = AppIcon();
+        return _appIconLight;
+    }
+
+    // Иконка под текущую тему: тёмная для тёмной, светлая для светлой.
+    public static Icon ThemeIcon(bool dark)
+    {
+        return dark ? AppIcon() : LightIcon();
+    }
+
+    private static Icon _badgeDark;
+    private static Icon _badgeLight;
+
+    // Значок в едином стиле логотипа: скруглённый квадрат с волной, расцветка под тему.
+    public static Icon BadgeThemeIcon(bool dark)
+    {
+        if (dark && _badgeDark != null) return _badgeDark;
+        if (!dark && _badgeLight != null) return _badgeLight;
+
+        Bitmap bmp = new Bitmap(64, 64);
+        using (Graphics g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Color back1 = dark ? Color.FromArgb(38, 40, 45) : Color.FromArgb(250, 250, 252);
+            Color back2 = dark ? Color.FromArgb(24, 25, 28) : Color.FromArgb(214, 219, 226);
+            Color wave = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(0, 120, 212);
+            Color wave2 = dark ? Color.FromArgb(88, 166, 255) : Color.FromArgb(13, 148, 136);
+            using (System.Drawing.Drawing2D.GraphicsPath tile = RoundedTile())
+            using (System.Drawing.Drawing2D.LinearGradientBrush back =
+                new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, 0, 64, 64), back1, back2, 100f))
+            using (System.Drawing.Drawing2D.LinearGradientBrush br =
+                new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, 0, 64, 64), wave, wave2, 90f))
+            using (Pen glow = new Pen(Color.FromArgb(90, wave), 7f))
+            using (Pen p = new Pen(br, 3.6f))
+            {
+                g.FillPath(back, tile);
+                g.DrawPath(glow, WavePath());
+                g.DrawPath(p, WavePath());
+                using (SolidBrush dot = new SolidBrush(dark ? Color.FromArgb(235, 248, 252) : Color.White))
+                {
+                    g.FillEllipse(dot, 28, 28, 8, 8);
+                }
+            }
+        }
+        Icon result = Icon.FromHandle(bmp.GetHicon());
+        bmp.Dispose();
+        if (dark) _badgeDark = result; else _badgeLight = result;
+        return result;
+    }
+
+    // Скруглённый квадрат-плашка логотипа.
+    private static System.Drawing.Drawing2D.GraphicsPath RoundedTile()
+    {
+        System.Drawing.Drawing2D.GraphicsPath p = new System.Drawing.Drawing2D.GraphicsPath();
+        p.AddArc(4, 4, 20, 20, 180, 90);
+        p.AddArc(40, 4, 20, 20, 270, 90);
+        p.AddArc(40, 40, 20, 20, 0, 90);
+        p.AddArc(4, 40, 20, 20, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    // Одна волна разделяется на две: из центра расходятся два потока,
+    // закрученные в противоположные стороны — композиция центрально-симметрична.
+    private static System.Drawing.Drawing2D.GraphicsPath WavePath()
+    {
+        System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddCurve(new Point[] { new Point(4, 36), new Point(16, 24), new Point(31, 32) }, 0.5f);
+        path.StartFigure();
+        path.AddCurve(new Point[] { new Point(31, 32), new Point(48, 40), new Point(60, 28) }, 0.5f);
+        return path;
     }
 
     public static Image Get(string exePath)
@@ -709,9 +795,47 @@ namespace AudioRouter
             {
                 _dark = value;
                 _loaded = true;
-                try { File.WriteAllText(FilePath, "theme=" + (_dark ? "dark" : "light") + Environment.NewLine); }
-                catch { }
+                try { SaveFile(); } catch { }
             }
+        }
+
+        private static string _language;
+
+        // Язык интерфейса: "ru" или "en", сохраняется вместе с темой.
+        public static string Language
+        {
+            get
+            {
+                if (_language == null)
+                {
+                    _language = "ru";
+                    try
+                    {
+                        if (File.Exists(FilePath))
+                        {
+                            foreach (string line in File.ReadAllLines(FilePath))
+                            {
+                                if (line.StartsWith("language=", StringComparison.OrdinalIgnoreCase))
+                                    _language = line.Substring(9).Trim() == "en" ? "en" : "ru";
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                return _language;
+            }
+            set
+            {
+                _language = value;
+                try { SaveFile(); } catch { }
+            }
+        }
+
+        private static void SaveFile()
+        {
+            File.WriteAllText(FilePath,
+                "theme=" + (_dark ? "dark" : "light") + Environment.NewLine +
+                "language=" + Language + Environment.NewLine);
         }
 
         private static bool? LoadSaved()
@@ -756,13 +880,14 @@ namespace AudioRouter
 
         public static bool IsDark { get { return SettingsStore.IsDark; } }
 
-        public static Color WindowBack { get { return IsDark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243); } }
-        public static Color Text { get { return IsDark ? Color.FromArgb(243, 243, 243) : Color.FromArgb(26, 26, 26); } }
-        public static Color SubText { get { return IsDark ? Color.FromArgb(160, 160, 160) : Color.FromArgb(96, 96, 96); } }
-        public static Color RowBack { get { return IsDark ? Color.FromArgb(43, 43, 43) : Color.White; } }
-        public static Color ControlBack { get { return IsDark ? Color.FromArgb(51, 51, 51) : Color.White; } }
-        public static Color Border { get { return IsDark ? Color.FromArgb(80, 80, 80) : Color.FromArgb(190, 190, 190); } }
-        public static Color Accent { get { return IsDark ? Color.FromArgb(76, 160, 255) : Color.FromArgb(0, 102, 204); } }
+        public static Color WindowBack { get { return IsDark ? Color.FromArgb(28, 28, 30) : Color.FromArgb(240, 240, 242); } }
+        public static Color Text { get { return IsDark ? Color.FromArgb(235, 235, 235) : Color.FromArgb(30, 30, 32); } }
+        public static Color SubText { get { return IsDark ? Color.FromArgb(150, 150, 154) : Color.FromArgb(110, 110, 114); } }
+        public static Color RowBack { get { return IsDark ? Color.FromArgb(38, 38, 42) : Color.White; } }
+        public static Color ControlBack { get { return IsDark ? Color.FromArgb(52, 52, 56) : Color.White; } }
+        public static Color Border { get { return IsDark ? Color.FromArgb(68, 68, 72) : Color.FromArgb(210, 210, 214); } }
+        public static Color Accent { get { return IsDark ? Color.FromArgb(88, 166, 255) : Color.FromArgb(0, 120, 212); } }
+        public static Color AccentText { get { return Color.White; } }
 
         public static void Toggle() { SettingsStore.IsDark = !IsDark; }
 
@@ -798,7 +923,17 @@ namespace AudioRouter
         private static void StyleControl(Control c)
         {
             var label = c as Label;
-            if (label != null) { label.ForeColor = Text; return; }
+            if (label != null)
+            {
+                if (string.Equals(label.Tag as string, "line"))
+                {
+                    label.BackColor = Border;
+                    label.ForeColor = Border;
+                    return;
+                }
+                label.ForeColor = string.Equals(label.Tag as string, "sub") ? SubText : Text;
+                return;
+            }
 
             var check = c as CheckBox;
             if (check != null) { check.ForeColor = Text; return; }
@@ -807,9 +942,19 @@ namespace AudioRouter
             if (button != null)
             {
                 button.FlatStyle = FlatStyle.Flat;
-                button.FlatAppearance.BorderColor = Border;
-                button.BackColor = ControlBack;
-                button.ForeColor = Text;
+                button.UseVisualStyleBackColor = false;
+                if (string.Equals(button.Tag as string, "primary"))
+                {
+                    button.BackColor = Accent;
+                    button.ForeColor = AccentText;
+                    button.FlatAppearance.BorderColor = Accent;
+                }
+                else
+                {
+                    button.FlatAppearance.BorderColor = Border;
+                    button.BackColor = ControlBack;
+                    button.ForeColor = Text;
+                }
                 return;
             }
 
@@ -839,6 +984,15 @@ namespace AudioRouter
         }
     }
 
+    // Локализация: язык выбирается в настройках, применяется к панели, настройкам и меню трея.
+    public static class Strings
+    {
+        public static string L(string ru, string en)
+        {
+            return SettingsStore.Language == "en" ? en : ru;
+        }
+    }
+
     // ================= Строка приложения =================
 
     public class AudioRow : Panel
@@ -864,20 +1018,20 @@ namespace AudioRouter
             ProcessName = app.ProcessName;
             _devices = devices;
 
-            Height = 36;
+            Height = 46;
             BackColor = Color.White;
             _app = app;
             _vol = app.VolumeControl;
 
             SwapCheck = new CheckBox();
             SwapCheck.Size = new Size(20, 20);
-            SwapCheck.Location = new Point(6, 8);
+            SwapCheck.Location = new Point(8, 13);
             SwapCheck.UseVisualStyleBackColor = true;
             Controls.Add(SwapCheck);
 
             _pic = new PictureBox();
-            _pic.Location = new Point(28, 8);
-            _pic.Size = new Size(20, 20);
+            _pic.Location = new Point(32, 10);
+            _pic.Size = new Size(26, 26);
             _pic.SizeMode = PictureBoxSizeMode.Zoom;
             _pic.BackColor = Color.Transparent;
             if (app.Icon != null) _pic.Image = app.Icon;
@@ -885,8 +1039,8 @@ namespace AudioRouter
 
             _label = new Label();
             _label.Text = app.IsActive ? app.ProcessName : app.ProcessName + "  (не играет)";
-            _label.Location = new Point(52, 10);
-            _label.Size = new Size(128, 20);
+            _label.Location = new Point(62, 13);
+            _label.Size = new Size(124, 20);
             _label.TextAlign = ContentAlignment.MiddleLeft;
             Controls.Add(_label);
 
@@ -896,23 +1050,23 @@ namespace AudioRouter
             _volumeBar.SmallChange = 5;
             _volumeBar.LargeChange = 10;
             _volumeBar.TickStyle = TickStyle.None;
-            _volumeBar.Location = new Point(186, 5);
-            _volumeBar.Size = new Size(140, 26);
+            _volumeBar.Location = new Point(196, 7);
+            _volumeBar.Size = new Size(140, 30);
             _volumeBar.ValueChanged += VolumeChanged;
             Controls.Add(_volumeBar);
             UpdateVolume(app);
 
             _combo = new ComboBox();
             _combo.DropDownStyle = ComboBoxStyle.DropDownList;
-            _combo.Location = new Point(334, 7);
+            _combo.Location = new Point(344, 11);
             _combo.Size = new Size(230, 24);
             _combo.SelectedIndexChanged += ComboChanged;
             Controls.Add(_combo);
 
             _resetBtn = new Button();
             _resetBtn.Text = "⟳";
-            _resetBtn.Location = new Point(570, 5);
-            _resetBtn.Size = new Size(28, 26);
+            _resetBtn.Location = new Point(570, 9);
+            _resetBtn.Size = new Size(28, 28);
             _resetBtn.UseVisualStyleBackColor = true;
             _resetBtn.Click += delegate { OnResetClicked(); };
             Controls.Add(_resetBtn);
@@ -972,8 +1126,28 @@ namespace AudioRouter
         public void AdjustWidth(int width)
         {
             Width = width;
-            _combo.Width = Math.Max(80, width - 334 - 40);
-            _resetBtn.Location = new Point(width - 34, 5);
+            _combo.Width = Math.Max(80, width - 344 - 40);
+            _resetBtn.Location = new Point(width - 34, 9);
+            ApplyRounded();
+        }
+
+        // Скруглённые углы карточки
+        private void ApplyRounded()
+        {
+            try
+            {
+                using (System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath())
+                {
+                    int r = 8;
+                    path.AddArc(0, 0, r, r, 180, 90);
+                    path.AddArc(Width - r - 1, 0, r, r, 270, 90);
+                    path.AddArc(Width - r - 1, Height - r - 1, r, r, 0, 90);
+                    path.AddArc(0, Height - r - 1, r, r, 90, 90);
+                    path.CloseFigure();
+                    Region = new Region(path);
+                }
+            }
+            catch { }
         }
 
         private void FillCombo(string defaultId)
@@ -1099,14 +1273,14 @@ namespace AudioRouter
             Controls.Add(_box);
 
             Button ok = new Button();
-            ok.Text = "Сохранить";
+            ok.Text = Strings.L("Сохранить", "Save");
             ok.Location = new Point(150, 54);
             ok.Size = new Size(76, 26);
             ok.DialogResult = DialogResult.OK;
             Controls.Add(ok);
 
             Button cancel = new Button();
-            cancel.Text = "Отмена";
+            cancel.Text = Strings.L("Отмена", "Cancel");
             cancel.Location = new Point(232, 54);
             cancel.Size = new Size(76, 26);
             cancel.DialogResult = DialogResult.Cancel;
@@ -1117,6 +1291,124 @@ namespace AudioRouter
         }
 
         public string Value { get { return _box.Text.Trim(); } }
+    }
+
+    // ================= Панель настроек (профили + язык) =================
+
+    public class SettingsPanel : Panel
+    {
+        private readonly MainForm _main;
+        private ComboBox _profileBox;
+        private ComboBox _langBox;
+        private Button _applyBtn;
+        private Button _saveBtn;
+        private Button _delBtn;
+        private Label _caption;
+        private Label _profilesLabel;
+        private Label _langLabel;
+
+        public SettingsPanel(MainForm main)
+        {
+            _main = main;
+            Font = new Font("Segoe UI", 9.75F);
+            BackColor = Color.Transparent;
+
+            _caption = new Label();
+            _caption.Text = Strings.L("ЗАДАЧИ И ПРОФИЛИ", "TASKS & PROFILES");
+            _caption.Tag = "sub";
+            _caption.Location = new Point(16, 14);
+            _caption.Size = new Size(380, 18);
+            Controls.Add(_caption);
+
+            _profilesLabel = new Label();
+            _profilesLabel.Text = Strings.L("Профили-задачи (Ctrl+Alt+цифра, 1–9):", "Profile tasks (Ctrl+Alt+digit, 1–9):");
+            _profilesLabel.Tag = "sub";
+            _profilesLabel.Location = new Point(16, 40);
+            _profilesLabel.Size = new Size(380, 20);
+            Controls.Add(_profilesLabel);
+
+            _profileBox = new ComboBox();
+            _profileBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            _profileBox.Location = new Point(16, 64);
+            _profileBox.Size = new Size(240, 24);
+            Controls.Add(_profileBox);
+
+            _applyBtn = new Button();
+            _applyBtn.Text = Strings.L("Применить", "Apply");
+            _applyBtn.Tag = "primary";
+            _applyBtn.Location = new Point(264, 62);
+            _applyBtn.Size = new Size(88, 28);
+            _applyBtn.Click += delegate { _main.ApplySelectedProfile(); };
+            Controls.Add(_applyBtn);
+
+            _saveBtn = new Button();
+            _saveBtn.Text = Strings.L("Сохранить…", "Save…");
+            _saveBtn.Location = new Point(16, 100);
+            _saveBtn.Size = new Size(96, 28);
+            _saveBtn.Click += delegate { _main.SaveCurrentLayout(); };
+            Controls.Add(_saveBtn);
+
+            _delBtn = new Button();
+            _delBtn.Text = Strings.L("Удалить", "Delete");
+            _delBtn.Location = new Point(120, 100);
+            _delBtn.Size = new Size(88, 28);
+            _delBtn.Click += delegate { _main.DeleteSelectedProfile(); };
+            Controls.Add(_delBtn);
+
+            Label line = new Label();
+            line.Tag = "line";
+            line.AutoSize = false;
+            line.Location = new Point(16, 148);
+            line.Size = new Size(388, 1);
+            Controls.Add(line);
+
+            _langLabel = new Label();
+            _langLabel.Text = Strings.L("Язык интерфейса:", "Interface language:");
+            _langLabel.Tag = "sub";
+            _langLabel.Location = new Point(16, 162);
+            _langLabel.Size = new Size(380, 20);
+            Controls.Add(_langLabel);
+
+            _langBox = new ComboBox();
+            _langBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            _langBox.Location = new Point(16, 186);
+            _langBox.Size = new Size(160, 24);
+            _langBox.Items.Add("Русский");
+            _langBox.Items.Add("English");
+            _langBox.SelectedIndex = SettingsStore.Language == "en" ? 1 : 0;
+            _langBox.SelectedIndexChanged += delegate
+            {
+                if (_langBox.SelectedIndex < 0) return;
+                string lang = _langBox.SelectedIndex == 1 ? "en" : "ru";
+                if (lang == SettingsStore.Language) return;
+                SettingsStore.Language = lang;
+                _main.ApplyLanguage();
+                RefreshTexts();
+            };
+            Controls.Add(_langBox);
+        }
+
+        public void ReloadProfiles()
+        {
+            _profileBox.Items.Clear();
+            List<Profile> profiles = _main.GetProfiles();
+            for (int i = 0; i < profiles.Count && i < 9; i++)
+            {
+                _profileBox.Items.Add(string.Format("{0}. {1}", i + 1, profiles[i].Name));
+            }
+        }
+
+        public int SelectedProfileIndex { get { return _profileBox.SelectedIndex; } }
+
+        private void RefreshTexts()
+        {
+            _caption.Text = Strings.L("ЗАДАЧИ И ПРОФИЛИ", "TASKS & PROFILES");
+            _profilesLabel.Text = Strings.L("Профили-задачи (Ctrl+Alt+цифра, 1–9):", "Profile tasks (Ctrl+Alt+digit, 1–9):");
+            _applyBtn.Text = Strings.L("Применить", "Apply");
+            _saveBtn.Text = Strings.L("Сохранить…", "Save…");
+            _delBtn.Text = Strings.L("Удалить", "Delete");
+            _langLabel.Text = Strings.L("Язык интерфейса:", "Interface language:");
+        }
     }
 
     // ================= Главная форма =================
@@ -1135,7 +1427,11 @@ namespace AudioRouter
         private Panel _listPanel;
         private Button _swapButton;
         private Button _themeBtn;
-        private ComboBox _profilesBox;
+        private Button _settingsBtn;
+        private Label _header;
+        private SettingsPanel _settingsPanel;
+        public bool SettingsVisible { get { return _settingsPanel != null && _settingsPanel.Visible; } }
+        public event Action ProfilesChanged;
         private List<Profile> _profiles;
         private List<DeviceInfo> _devices;
         private string _defaultId;
@@ -1145,86 +1441,77 @@ namespace AudioRouter
 
         private Timer _timer;
         public Action<string, string> Notify;
+        // уведомление о смене темы (значок в трее и иконка окна подстраиваются)
+        public Action<bool> ThemeChanged;
 
         public MainForm(bool startHidden)
         {
-            Text = "AudioRouter — маршрутизация звука";
+            Text = "SoundSplit — маршрутизация звука";
+            Font = new Font("Segoe UI", 9.75F);
             Size = new Size(700, 620);
             MinimumSize = new Size(700, 420);
             StartPosition = FormStartPosition.CenterScreen;
             Icon = MakeIcon();
 
-            Label header = new Label();
-            header.Text = "Приложения, играющие звук сейчас:";
-            header.Location = new Point(12, 12);
-            header.Size = new Size(460, 20);
-            Controls.Add(header);
+            Label title = new Label();
+            title.Text = "SoundSplit";
+            title.Font = new Font("Segoe UI", 13F, FontStyle.Bold);
+            title.Location = new Point(14, 8);
+            title.Size = new Size(300, 28);
+            Controls.Add(title);
+
+            _header = new Label();
+            _header.Text = Strings.L("ПРИЛОЖЕНИЯ И ЗВУК СЕЙЧАС", "APPS & SOUND NOW");
+            _header.Tag = "sub";
+            _header.Location = new Point(16, 36);
+            _header.Size = new Size(400, 18);
+            Controls.Add(_header);
+
+            // шестерёнка переключает вид: список приложений ↔ настройки (профили + язык)
+            Button settingsBtn = new Button();
+            settingsBtn.Text = "⚙";
+            settingsBtn.Tag = "secondary";
+            settingsBtn.Location = new Point(ClientSize.Width - 168, 10);
+            settingsBtn.Size = new Size(32, 28);
+            settingsBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            settingsBtn.Click += delegate { SettingsClicked(); };
+            Controls.Add(settingsBtn);
+            _settingsBtn = settingsBtn;
 
             _themeBtn = new Button();
-            _themeBtn.Text = AppTheme.IsDark ? "Тема: тёмная" : "Тема: светлая";
-            _themeBtn.Location = new Point(ClientSize.Width - 108, 9);
-            _themeBtn.Size = new Size(100, 24);
+            _themeBtn.Text = AppTheme.IsDark ? Strings.L("◐ Тёмная тема", "◐ Dark theme") : Strings.L("◐ Светлая тема", "◐ Light theme");
+            _themeBtn.Location = new Point(ClientSize.Width - 132, 10);
+            _themeBtn.Size = new Size(120, 28);
             _themeBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _themeBtn.Click += delegate { AppTheme.Toggle(); ApplyTheme(); };
             Controls.Add(_themeBtn);
 
             _listPanel = new Panel();
-            _listPanel.Location = new Point(12, 38);
-            _listPanel.Size = new Size(ClientSize.Width - 24, 340);
+            _listPanel.Location = new Point(12, 58);
+            _listPanel.Size = new Size(ClientSize.Width - 24, ClientSize.Height - 116);
             _listPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             _listPanel.AutoScroll = true;
             Controls.Add(_listPanel);
 
+            // панель настроек живёт в том же окне, вместо списка
+            _settingsPanel = new SettingsPanel(this);
+            _settingsPanel.Location = new Point(12, 58);
+            _settingsPanel.Size = new Size(ClientSize.Width - 24, ClientSize.Height - 116);
+            _settingsPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            _settingsPanel.Visible = false;
+            Controls.Add(_settingsPanel);
+
             _swapButton = new Button();
-            _swapButton.Text = "Поменять местами выбранные";
-            _swapButton.Location = new Point(12, 388);
-            _swapButton.Size = new Size(ClientSize.Width - 24, 30);
+            _swapButton.Text = Strings.L("Поменять местами выбранные", "Swap selected apps");
+            _swapButton.Tag = "secondary";
+            _swapButton.Location = new Point(12, ClientSize.Height - 46);
+            _swapButton.Size = new Size(ClientSize.Width - 24, 34);
             _swapButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             _swapButton.Enabled = false;
             _swapButton.Click += SwapClicked;
             Controls.Add(_swapButton);
 
-            Label profLabel = new Label();
-            profLabel.Text = "Профили-задачи (Ctrl+Alt+цифра, 1–9):";
-            profLabel.Location = new Point(12, 428);
-            profLabel.Size = new Size(400, 20);
-            profLabel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            Controls.Add(profLabel);
-
-            _profilesBox = new ComboBox();
-            _profilesBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            _profilesBox.Location = new Point(12, 452);
-            _profilesBox.Size = new Size(220, 24);
-            _profilesBox.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            _profilesBox.SelectedIndexChanged += delegate { UpdateProfileButtons(); };
-            Controls.Add(_profilesBox);
-
-            Button applyBtn = new Button();
-            applyBtn.Text = "Применить";
-            applyBtn.Location = new Point(240, 451);
-            applyBtn.Size = new Size(86, 26);
-            applyBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            applyBtn.Click += delegate { ApplySelectedProfile(); };
-            Controls.Add(applyBtn);
-
-            Button saveBtn = new Button();
-            saveBtn.Text = "Сохранить…";
-            saveBtn.Location = new Point(332, 451);
-            saveBtn.Size = new Size(92, 26);
-            saveBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            saveBtn.Click += delegate { SaveCurrentLayout(); };
-            Controls.Add(saveBtn);
-
-            Button delBtn = new Button();
-            delBtn.Text = "Удалить";
-            delBtn.Location = new Point(430, 451);
-            delBtn.Size = new Size(86, 26);
-            delBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            delBtn.Click += delegate { DeleteSelectedProfile(); };
-            Controls.Add(delBtn);
-
             _profiles = ProfileStore.Load();
-            ReloadProfilesBox();
 
             Refresh(true);
 
@@ -1242,7 +1529,26 @@ namespace AudioRouter
         public void ApplyTheme()
         {
             AppTheme.Apply(this);
-            _themeBtn.Text = AppTheme.IsDark ? "Тема: тёмная" : "Тема: светлая";
+            RefreshTexts();
+            Icon = AppIcons.BadgeThemeIcon(AppTheme.IsDark);
+            if (ThemeChanged != null) ThemeChanged(AppTheme.IsDark);
+        }
+
+        // Смена языка: обновляет тексты панели и меню трея.
+        public void ApplyLanguage()
+        {
+            RefreshTexts();
+            if (ThemeChanged != null) ThemeChanged(AppTheme.IsDark);
+        }
+
+        private void RefreshTexts()
+        {
+            _header.Text = SettingsVisible
+                ? Strings.L("ЗАДАЧИ И ПРОФИЛИ", "TASKS & PROFILES")
+                : Strings.L("ПРИЛОЖЕНИЯ И ЗВУК СЕЙЧАС", "APPS & SOUND NOW");
+            _themeBtn.Text = AppTheme.IsDark ? Strings.L("◐ Тёмная тема", "◐ Dark theme") : Strings.L("◐ Светлая тема", "◐ Light theme");
+            _swapButton.Text = Strings.L("Поменять местами выбранные", "Swap selected apps");
+            Text = Strings.L("SoundSplit — маршрутизация звука", "SoundSplit — audio routing");
         }
 
         private Icon MakeIcon()
@@ -1315,16 +1621,17 @@ namespace AudioRouter
             _listPanel.Controls.Clear();
             _rows.Clear();
 
-            int inner = _listPanel.ClientSize.Width - 8;
-            int y = 4;
+            int inner = _listPanel.ClientSize.Width - 12;
+            int y = 6;
 
             if (apps.Count == 0)
             {
                 Label empty = new Label();
                 empty.Text = "Пока никто не играет звук.\nЗапустите игру/плеер — строка появится автоматически.";
-                empty.Location = new Point(6, 8);
-                empty.Size = new Size(inner - 12, 60);
-                empty.ForeColor = Color.DimGray;
+                empty.Location = new Point(10, 60);
+                empty.Size = new Size(inner - 20, 80);
+                empty.ForeColor = AppTheme.SubText;
+                empty.TextAlign = ContentAlignment.MiddleCenter;
                 _listPanel.Controls.Add(empty);
                 return;
             }
@@ -1332,8 +1639,8 @@ namespace AudioRouter
             foreach (AppInfo app in apps)
             {
                 var row = new AudioRow(app, _devices, _defaultId);
-                row.Location = new Point(2, y);
-                row.AdjustWidth(inner - 4);
+                row.Location = new Point(6, y);
+                row.AdjustWidth(inner - 12);
                 bool wasChecked;
                 if (_checkedNames.TryGetValue(app.ProcessName, out wasChecked)) row.SwapCheck.Checked = wasChecked;
                 row.SwapCheck.CheckedChanged += delegate { SaveChecks(); UpdateSwapButton(); };
@@ -1342,7 +1649,7 @@ namespace AudioRouter
 
                 _listPanel.Controls.Add(row);
                 _rows[app.Pid] = row;
-                y += 40;
+                y += 50;
             }
             AppTheme.StyleTree(_listPanel);
             Log.Write("[rows] built=" + apps.Count);
@@ -1370,6 +1677,8 @@ namespace AudioRouter
         private void UpdateSwapButton()
         {
             _swapButton.Enabled = CheckedRows().Count == 2;
+            // неактивная кнопка приглушается, чтобы не спорила с интерфейсом
+            _swapButton.ForeColor = _swapButton.Enabled ? AppTheme.Text : AppTheme.SubText;
         }
 
         private void SwapClicked(object sender, EventArgs e)
@@ -1389,12 +1698,12 @@ namespace AudioRouter
 
             if (devA == null || devB == null)
             {
-                MessageBox.Show("Не удалось определить текущие устройства.", "AudioRouter");
+                MessageBox.Show("Не удалось определить текущие устройства.", "SoundSplit");
                 return;
             }
             if (string.Equals(devA, devB, StringComparison.OrdinalIgnoreCase))
             {
-                MessageBox.Show("Оба приложения уже играют на одном устройстве.", "AudioRouter");
+                MessageBox.Show("Оба приложения уже играют на одном устройстве.", "SoundSplit");
                 return;
             }
 
@@ -1404,29 +1713,31 @@ namespace AudioRouter
 
         // ---------- Профили ----------
 
-        private void ReloadProfilesBox()
+        public List<Profile> GetProfiles()
         {
-            _profilesBox.Items.Clear();
-            for (int i = 0; i < _profiles.Count && i < 9; i++)
-            {
-                _profilesBox.Items.Add(string.Format("{0}. {1}", i + 1, _profiles[i].Name));
-            }
-            UpdateProfileButtons();
+            return _profiles;
         }
 
-        private void UpdateProfileButtons()
+        private void SettingsClicked()
         {
-            // кнопки активны всегда — методы сами проверяют выбор
+            bool showSettings = !_settingsPanel.Visible;
+            _settingsPanel.Visible = showSettings;
+            _listPanel.Visible = !showSettings;
+            _swapButton.Visible = !showSettings;
+            _settingsBtn.Text = showSettings ? "✕" : "⚙";
+            if (showSettings) _settingsPanel.ReloadProfiles();
+            RefreshTexts();
         }
 
-        private void ApplySelectedProfile()
+        public void ApplySelectedProfile()
         {
-            if (_profilesBox.SelectedIndex < 0)
+            int idx = _settingsPanel.SelectedProfileIndex;
+            if (idx < 0)
             {
-                MessageBox.Show("Выберите профиль в списке.", "AudioRouter");
+                MessageBox.Show(Strings.L("Выберите профиль в списке.", "Select a profile first."), "SoundSplit");
                 return;
             }
-            ApplyProfile(_profiles[_profilesBox.SelectedIndex]);
+            ApplyProfile(_profiles[idx]);
         }
 
         public void ApplyProfile(Profile profile)
@@ -1452,7 +1763,13 @@ namespace AudioRouter
                 }
             }
             Refresh(true);
-            if (Notify != null) Notify("AudioRouter", "Профиль «" + profile.Name + "»: назначено " + applied + " приложений.");
+            if (Notify != null)
+            {
+                string msg = SettingsStore.Language == "en"
+                    ? string.Format("Profile \"{0}\": assigned {1} apps.", profile.Name, applied)
+                    : string.Format("Профиль «{0}»: назначено {1} приложений.", profile.Name, applied);
+                Notify("SoundSplit", msg);
+            }
         }
 
         private DeviceInfo FindDeviceById(string deviceId)
@@ -1464,17 +1781,17 @@ namespace AudioRouter
             return null;
         }
 
-        private void SaveCurrentLayout()
+        public void SaveCurrentLayout()
         {
             List<AppInfo> apps = AudioCore.GetApps();
             if (apps.Count == 0)
             {
-                MessageBox.Show("Сейчас никто не играет звук — сохранять нечего.", "AudioRouter");
+                MessageBox.Show(Strings.L("Сейчас никто не играет звук — сохранять нечего.", "No app is playing sound right now — nothing to save."), "SoundSplit");
                 return;
             }
 
-            string suggested = "Задача " + (_profiles.Count + 1);
-            PromptForm prompt = new PromptForm("Название профиля", suggested);
+            string suggested = Strings.L("Задача ", "Task ") + (_profiles.Count + 1);
+            PromptForm prompt = new PromptForm(Strings.L("Название профиля", "Profile name"), suggested);
             AppTheme.Apply(prompt);
             if (prompt.ShowDialog(this) != DialogResult.OK) return;
             if (prompt.Value.Length == 0) return;
@@ -1494,16 +1811,22 @@ namespace AudioRouter
             if (_profiles.Count >= 9) _profiles.RemoveAt(0);
             _profiles.Add(profile);
             ProfileStore.Save(_profiles);
-            ReloadProfilesBox();
-            _profilesBox.SelectedIndex = _profiles.Count - 1;
+            ProfilesUpdated();
         }
 
-        private void DeleteSelectedProfile()
+        public void DeleteSelectedProfile()
         {
-            if (_profilesBox.SelectedIndex < 0) return;
-            _profiles.RemoveAt(_profilesBox.SelectedIndex);
+            int idx = _settingsPanel.SelectedProfileIndex;
+            if (idx < 0 || idx >= _profiles.Count) return;
+            _profiles.RemoveAt(idx);
             ProfileStore.Save(_profiles);
-            ReloadProfilesBox();
+            ProfilesUpdated();
+        }
+
+        private void ProfilesUpdated()
+        {
+            _settingsPanel.ReloadProfiles();
+            if (ProfilesChanged != null) ProfilesChanged();
         }
 
         // ---------- Хоткеи ----------
@@ -1621,6 +1944,12 @@ namespace AudioRouter
         private NotifyIcon _tray;
         private MainForm _form;
         private ToolStripMenuItem _profilesMenu;
+        private ToolStripMenuItem _openItem;
+        private ToolStripMenuItem _settingsItem;
+        private ToolStripMenuItem _autostartItem;
+        private ToolStripMenuItem _darkItem;
+        private ToolStripMenuItem _aboutItem;
+        private ToolStripMenuItem _exitItem;
 
         public TrayContext()
         {
@@ -1631,79 +1960,108 @@ namespace AudioRouter
 
             _tray = new NotifyIcon();
             _tray.Icon = icon;
-            _tray.Text = "AudioRouter — маршрутизация звука";
+            _tray.Text = "SoundSplit — маршрутизация звука";
             _tray.Visible = true;
+            // при смене темы или языка значок и меню трея обновляются
+            _form.ThemeChanged = delegate(bool dark)
+            {
+                _tray.Icon = AppIcons.BadgeThemeIcon(dark);
+                UpdateMenuTexts(dark);
+            };
+            _tray.Icon = AppIcons.BadgeThemeIcon(AppTheme.IsDark);
 
             ContextMenuStrip menu = new ContextMenuStrip();
 
-            var openItem = new ToolStripMenuItem("Панель маршрутизации");
-            openItem.Font = new Font(openItem.Font, FontStyle.Bold);
-            openItem.Click += delegate { ShowForm(); };
-            menu.Items.Add(openItem);
+            _openItem = new ToolStripMenuItem(Strings.L("Панель маршрутизации", "Routing panel"));
+            _openItem.Font = new Font(_openItem.Font, FontStyle.Bold);
+            _openItem.Click += delegate { ShowForm(); };
+            menu.Items.Add(_openItem);
 
             menu.Items.Add(new ToolStripSeparator());
 
-            _profilesMenu = new ToolStripMenuItem("Задачи (профили)");
+            _profilesMenu = new ToolStripMenuItem(Strings.L("Задачи (профили)", "Tasks (profiles)"));
             menu.Items.Add(_profilesMenu);
 
             menu.Items.Add(new ToolStripSeparator());
 
-            var settingsItem = new ToolStripMenuItem("Системные настройки звука…");
-            settingsItem.Click += delegate
+            _settingsItem = new ToolStripMenuItem(Strings.L("Системные настройки звука…", "System sound settings…"));
+            _settingsItem.Click += delegate
             {
                 try { Process.Start("ms-settings:sound"); }
                 catch { Process.Start("control.exe", "mmsys.cpl"); }
             };
-            menu.Items.Add(settingsItem);
+            menu.Items.Add(_settingsItem);
 
-            var autostartItem = new ToolStripMenuItem("Запускать с Windows");
-            autostartItem.CheckOnClick = true;
-            autostartItem.Checked = IsAutostart();
-            autostartItem.Click += delegate { SetAutostart(autostartItem.Checked); };
-            menu.Items.Add(autostartItem);
+            _autostartItem = new ToolStripMenuItem(Strings.L("Запускать с Windows", "Start with Windows"));
+            _autostartItem.CheckOnClick = true;
+            _autostartItem.Checked = IsAutostart();
+            _autostartItem.Click += delegate { SetAutostart(_autostartItem.Checked); };
+            menu.Items.Add(_autostartItem);
 
-            var darkItem = new ToolStripMenuItem("Тёмная тема");
-            darkItem.CheckOnClick = true;
-            darkItem.Checked = AppTheme.IsDark;
-            darkItem.Click += delegate
+            _darkItem = new ToolStripMenuItem(AppTheme.IsDark ? Strings.L("◐ Тёмная тема", "◐ Dark theme") : Strings.L("◐ Светлая тема", "◐ Light theme"));
+            _darkItem.CheckOnClick = true;
+            _darkItem.Checked = AppTheme.IsDark;
+            _darkItem.Click += delegate
             {
-                if (AppTheme.IsDark == darkItem.Checked) return; // уже в нужном состоянии
+                if (AppTheme.IsDark == _darkItem.Checked) return; // уже в нужном состоянии
                 AppTheme.Toggle();
                 _form.ApplyTheme();
             };
-            menu.Opening += delegate { darkItem.Checked = AppTheme.IsDark; };
-            menu.Items.Add(darkItem);
+            menu.Opening += delegate { _darkItem.Checked = AppTheme.IsDark; };
+            menu.Items.Add(_darkItem);
 
             menu.Items.Add(new ToolStripSeparator());
 
-            var aboutItem = new ToolStripMenuItem("Справка");
-            aboutItem.Click += delegate { ShowForm(); MessageBox.Show(
-                "Панель маршрутизации звука.\n\n" +
-                "• Выберите в строке приложения устройство — звук переключится сразу.\n" +
-                "• Отметьте два приложения галочками и нажмите «Поменять местами».\n" +
-                "• Сохраните раскладку как «задачу» и переключайте её:\n" +
-                "   Ctrl+Alt+1 … Ctrl+Alt+9; Ctrl+Alt+A — показать панель.\n" +
-                "   Если комбинация занята другой программой, работают запасные:\n" +
-                "   Ctrl+Shift+… и Alt+Shift+…\n\n" +
-                "Настройки общие с системными «Громкость приложений\nи настройки устройств».",
-                "AudioRouter");
+            _aboutItem = new ToolStripMenuItem(Strings.L("Справка", "Help"));
+            _aboutItem.Click += delegate { ShowForm(); MessageBox.Show(
+                Strings.L(
+                    "Панель маршрутизации звука.\n\n" +
+                    "• Выберите в строке приложения устройство — звук переключится сразу.\n" +
+                    "• Отметьте два приложения галочками и нажмите «Поменять местами».\n" +
+                    "• Сохраните раскладку как «задачу» и переключайте её:\n" +
+                    "   Ctrl+Alt+1 … Ctrl+Alt+9; Ctrl+Alt+A — показать панель.\n" +
+                    "   Если комбинация занята другой программой, работают запасные:\n" +
+                    "   Ctrl+Shift+… и Alt+Shift+…\n\n" +
+                    "Настройки общие с системными «Громкость приложений\nи настройки устройств».",
+                    "Audio routing panel.\n\n" +
+                    "• Pick a device in an app row — sound switches instantly.\n" +
+                    "• Tick two apps and press \"Swap selected\".\n" +
+                    "• Save your layout as a \"task\" and switch it with:\n" +
+                    "   Ctrl+Alt+1 … Ctrl+Alt+9; Ctrl+Alt+A — show the panel.\n" +
+                    "   If a shortcut is taken, fallbacks are used:\n" +
+                    "   Ctrl+Shift+… and Alt+Shift+…\n\n" +
+                    "Settings are shared with the system \"App volume\nand device preferences\"."),
+                "SoundSplit");
             };
-            menu.Items.Add(aboutItem);
+            menu.Items.Add(_aboutItem);
 
             menu.Items.Add(new ToolStripSeparator());
 
-            var exitItem = new ToolStripMenuItem("Выход");
-            exitItem.Click += delegate
+            _exitItem = new ToolStripMenuItem(Strings.L("Выход", "Exit"));
+            _exitItem.Click += delegate
             {
                 _tray.Visible = false;
                 Application.Exit();
             };
-            menu.Items.Add(exitItem);
+            menu.Items.Add(_exitItem);
 
             _tray.ContextMenuStrip = menu;
             _tray.DoubleClick += delegate { ShowForm(); };
 
             UpdateProfilesMenu();
+        }
+
+        private void UpdateMenuTexts(bool dark)
+        {
+            _openItem.Text = Strings.L("Панель маршрутизации", "Routing panel");
+            _profilesMenu.Text = Strings.L("Задачи (профили)", "Tasks (profiles)");
+            _settingsItem.Text = Strings.L("Системные настройки звука…", "System sound settings…");
+            _autostartItem.Text = Strings.L("Запускать с Windows", "Start with Windows");
+            _darkItem.Text = dark ? Strings.L("◐ Тёмная тема", "◐ Dark theme") : Strings.L("◐ Светлая тема", "◐ Light theme");
+            _aboutItem.Text = Strings.L("Справка", "Help");
+            _exitItem.Text = Strings.L("Выход", "Exit");
+            // всплывающая надпись у значка в трее тоже переводится
+            _tray.Text = Strings.L("SoundSplit — маршрутизация звука", "SoundSplit — audio routing");
         }
 
         private void ShowBalloon(string title, string text)
@@ -1735,7 +2093,7 @@ namespace AudioRouter
             var profiles = ProfileStore.Load();
             if (profiles.Count == 0)
             {
-                var empty = new ToolStripMenuItem("(нет профилей — сохраните их в панели)");
+                var empty = new ToolStripMenuItem(Strings.L("(нет профилей — сохраните их в настройках)", "(no profiles — save one in Settings)"));
                 empty.Enabled = false;
                 _profilesMenu.DropDownItems.Add(empty);
                 return;
