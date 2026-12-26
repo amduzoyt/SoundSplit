@@ -1560,6 +1560,13 @@ namespace AudioRouter
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            if (WindowState == FormWindowState.Minimized)
+            {
+                // сворачивание = уход в трей: окно исчезает из панели задач
+                Hide();
+                WindowState = FormWindowState.Normal; // чтобы следующий Show() развернул окно
+                return;
+            }
             if (_listPanel == null) return; // окно ещё в конструкторе — список не создан
             int inner = _listPanel.ClientSize.Width - 8;
             foreach (Control c in _listPanel.Controls)
